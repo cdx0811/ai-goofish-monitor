@@ -49,6 +49,7 @@ export function useResults() {
 
   const isLoading = ref(false)
   const error = ref<Error | null>(null)
+  let latestResultsRequest = 0
   const { on } = useWebSocket()
 
   function normalizeKeyword(value: string) {
@@ -86,9 +87,11 @@ export function useResults() {
   }
 
   async function fetchResults() {
+    const request = ++latestResultsRequest
     if (!selectedFile.value) {
       results.value = []
       totalItems.value = 0
+      isLoading.value = false
       return
     }
 
@@ -100,14 +103,16 @@ export function useResults() {
         page: page.value,
         limit: limit.value,
       })
+      if (request !== latestResultsRequest) return
       results.value = data.items
       totalItems.value = data.total_items
     } catch (e) {
+      if (request !== latestResultsRequest) return
       if (e instanceof Error) error.value = e
       results.value = []
       totalItems.value = 0
     } finally {
-      isLoading.value = false
+      if (request === latestResultsRequest) isLoading.value = false
     }
   }
 

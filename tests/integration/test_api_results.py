@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -11,6 +12,55 @@ def _write_jsonl(path, records):
     with open(path, "w", encoding="utf-8") as f:
         for record in records:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("sort_by", "sort_order", "expected_ids"),
+    [
+        ("price", "asc", ["2", "4", "1", "3"]),
+        ("price", "desc", ["1", "4", "2", "3"]),
+        ("value_score", "asc", ["4", "2", "3", "1"]),
+        ("value_score", "desc", ["3", "2", "4", "1"]),
+    ],
+)
+def test_results_sort_price_and_score_before_pagination(
+    tmp_path, monkeypatch, sort_by, sort_order, expected_ids
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_DATABASE_FILE", str(tmp_path / "app.sqlite3"))
+    jsonl_dir = tmp_path / "jsonl"
+    jsonl_dir.mkdir()
+    filename = "demo_full_data.jsonl"
+    records = [
+        {
+            "爬取时间": "2026-01-01T00:00:00",
+            "商品信息": {"商品ID": item_id, "当前售价": price},
+            "ai_analysis": {"analysis_source": "ai", "value_score": score},
+        }
+        for item_id, price, score in [
+            ("1", "¥1000", None),
+            ("2", "¥20", 9.5),
+            ("3", "未知", 100),
+            ("4", "¥300", 0),
+        ]
+    ]
+    _write_jsonl(jsonl_dir / filename, records)
+
+    app = FastAPI()
+    app.include_router(results.router)
+    with TestClient(app) as client:
+        actual_ids = []
+        for page in (1, 2):
+            response = client.get(
+                f"/api/results/{filename}",
+                params={"sort_by": sort_by, "sort_order": sort_order, "page": page, "limit": 2},
+            )
+            assert response.status_code == 200
+            result = response.json()
+            assert result["total_items"] == 4
+            actual_ids.extend(item["商品信息"]["商品ID"] for item in result["items"])
+
+    assert actual_ids == expected_ids
 
 
 def test_results_filter_and_sort_for_keyword_recommendations(tmp_path, monkeypatch):

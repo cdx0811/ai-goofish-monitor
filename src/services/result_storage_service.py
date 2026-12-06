@@ -41,7 +41,14 @@ def is_hard_veto_record(record: dict) -> bool:
 SORT_COLUMN_MAP = {
     "crawl_time": "crawl_time",
     "publish_time": "COALESCE(publish_time, '')",
-    "price": "COALESCE(price, 0)",
+    "price": "price",
+    "value_score": """
+        CASE WHEN json_valid(raw_json) THEN
+            CASE WHEN json_type(raw_json, '$.ai_analysis.value_score') IN ('integer', 'real')
+                THEN json_extract(raw_json, '$.ai_analysis.value_score')
+            END
+        END
+    """,
     "keyword_hit_count": "keyword_hit_count",
 }
 
@@ -89,7 +96,7 @@ def _build_query_conditions(
 def _sort_expression(sort_by: str, sort_order: str) -> str:
     column = SORT_COLUMN_MAP.get(sort_by, SORT_COLUMN_MAP["crawl_time"])
     direction = "ASC" if sort_order == "asc" else "DESC"
-    return f"(CASE WHEN status = 'active' THEN 0 ELSE 1 END), {column} {direction}, id {direction}"
+    return f"(CASE WHEN status = 'active' THEN 0 ELSE 1 END), {column} {direction} NULLS LAST, id {direction}"
 
 
 def _load_blacklist_keywords_from_conn(conn, filename: str) -> list[str]:

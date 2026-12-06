@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { GetResultContentParams } from '@/api/results'
 import {
   Select,
   SelectContent,
@@ -25,8 +26,8 @@ interface Props {
   aiRecommendedOnly: boolean
   keywordRecommendedOnly: boolean
   includeHidden: boolean
-  sortBy: 'crawl_time' | 'publish_time' | 'price' | 'keyword_hit_count'
-  sortOrder: 'asc' | 'desc'
+  sortBy: NonNullable<GetResultContentParams['sort_by']>
+  sortOrder: NonNullable<GetResultContentParams['sort_order']>
   isLoading: boolean
   isReady: boolean
 }
@@ -68,8 +69,8 @@ const emit = defineEmits<{
   (e: 'update:aiRecommendedOnly', value: boolean): void
   (e: 'update:keywordRecommendedOnly', value: boolean): void
   (e: 'update:includeHidden', value: boolean): void
-  (e: 'update:sortBy', value: 'crawl_time' | 'publish_time' | 'price' | 'keyword_hit_count'): void
-  (e: 'update:sortOrder', value: 'asc' | 'desc'): void
+  (e: 'update:sortBy', value: Props['sortBy']): void
+  (e: 'update:sortOrder', value: Props['sortOrder']): void
   (e: 'refresh'): void
   (e: 'export'): void
   (e: 'delete'): void
@@ -114,30 +115,31 @@ function handleToggleKeywordRecommended(value: boolean) {
       </div>
 
       <div class="space-y-2">
-        <Label class="text-xs font-semibold text-slate-500">{{ t('results.filters.sortByCrawlTime') }}</Label>
+        <Label for="results-sort-by" class="text-xs font-semibold text-slate-500">{{ t('results.filters.sortBy') }}</Label>
         <Select
           :model-value="props.sortBy"
-          @update:model-value="(value) => emit('update:sortBy', value as any)"
+          @update:model-value="(value) => emit('update:sortBy', value as Props['sortBy'])"
         >
-          <SelectTrigger class="w-full">
+          <SelectTrigger id="results-sort-by" class="w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="crawl_time">{{ t('results.filters.sortByCrawlTime') }}</SelectItem>
             <SelectItem value="publish_time">{{ t('results.filters.sortByPublishTime') }}</SelectItem>
             <SelectItem value="price">{{ t('results.filters.sortByPrice') }}</SelectItem>
+            <SelectItem value="value_score">{{ t('results.filters.sortByValueScore') }}</SelectItem>
             <SelectItem value="keyword_hit_count">{{ t('results.filters.sortByKeywordHits') }}</SelectItem>
           </SelectContent>
         </Select>
       </div>
 
       <div class="space-y-2">
-        <Label class="text-xs font-semibold text-slate-500">{{ t('results.filters.asc') }} / {{ t('results.filters.desc') }}</Label>
+        <Label for="results-sort-order" class="text-xs font-semibold text-slate-500">{{ t('results.filters.sortOrder') }}</Label>
         <Select
           :model-value="props.sortOrder"
-          @update:model-value="(value) => emit('update:sortOrder', value as any)"
+          @update:model-value="(value) => emit('update:sortOrder', value as Props['sortOrder'])"
         >
-          <SelectTrigger class="w-full">
+          <SelectTrigger id="results-sort-order" class="w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
