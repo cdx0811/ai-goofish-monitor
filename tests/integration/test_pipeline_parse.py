@@ -1,6 +1,9 @@
 import asyncio
 
+import pytest
+
 from src.parsers import (
+    SearchResponseError,
     _parse_search_results_json,
     _parse_user_items_data,
     calculate_reputation_from_ratings,
@@ -19,6 +22,27 @@ def test_parse_search_results(load_json_fixture):
     assert "包邮" in item["商品标签"]
     assert "验货宝" in item["商品标签"]
     assert item["商品链接"].startswith("https://www.goofish.com/")
+
+
+def test_parse_search_results_accepts_empty_list():
+    assert asyncio.run(_parse_search_results_json({"data": {"resultList": []}}, "search")) == []
+
+
+@pytest.mark.parametrize("payload", [{"data": {}}, {"data": {"resultList": {}}}])
+def test_parse_search_results_rejects_missing_or_invalid_list(payload):
+    with pytest.raises(SearchResponseError, match=r"search.*data\.resultList"):
+        asyncio.run(_parse_search_results_json(payload, "search"))
+
+
+def test_parse_search_results_reports_only_the_upstream_error_code():
+    payload = {
+        "ret": ["FAIL_SYS_SESSION_EXPIRED::sensitive-details"],
+        "data": {"resultList": [], "session": "sensitive-data"},
+    }
+
+    with pytest.raises(SearchResponseError, match="FAIL_SYS_SESSION_EXPIRED") as error:
+        asyncio.run(_parse_search_results_json(payload, "search"))
+    assert "sensitive" not in str(error.value)
 
 
 def test_parse_user_head_and_items(load_json_fixture):

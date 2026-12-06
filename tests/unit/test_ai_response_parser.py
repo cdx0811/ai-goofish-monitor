@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from src.services.ai_response_parser import (
@@ -35,6 +37,17 @@ def test_parse_ai_response_json_extracts_json_from_wrapped_text():
 def test_parse_ai_response_json_raises_when_no_json_exists():
     with pytest.raises(ValueError):
         parse_ai_response_json("没有任何 JSON 内容")
+
+
+@pytest.mark.parametrize("prefix", ["", "分析结果如下：\n```json\n"])
+def test_parse_ai_response_json_rejects_incomplete_outer_object(prefix):
+    content = prefix + (
+        '{"prompt_version":"EagleEye-V6.4","risk_tags":["尺寸不符"],'
+        '"criteria_analysis":{"seller_type":{"status":"PASS"}}'
+    )
+
+    with pytest.raises(json.JSONDecodeError):
+        parse_ai_response_json(content)
 
 
 def test_extract_ai_response_content_with_none_content_but_valid_reasoning_content():

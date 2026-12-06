@@ -199,7 +199,7 @@ class AIClient:
         messages: List[Dict],
         *,
         temperature: float = 0.1,
-        max_output_tokens: int = 4000,
+        max_output_tokens: int = 8192,
         enable_json_output: Optional[bool] = None,
     ) -> str:
         """调用 AI API"""
@@ -225,7 +225,7 @@ class AIClient:
                 request_params = remove_temperature_param(request_params)
 
             if self.settings.enable_thinking:
-                request_params["extra_body"] = {"enable_thinking": False}
+                request_params["extra_body"] = {"enable_thinking": False, "thinking": {"type": "disabled"}}
 
             try:
                 response = await create_ai_response_async(

@@ -20,4 +20,9 @@ services:
       - ./logs:/app/logs
       - ./images:/app/images
       - ./price_history:/app/price_history
+      - ./src/config.py:/app/src/config.py
+      - ./src/infrastructure/external/ai_client.py:/app/src/infrastructure/external/ai_client.py
+      - ./src/ai_handler.py:/app/src/ai_handler.py
+      - ./src/services/ai_response_parser.py:/app/src/services/ai_response_parser.py
+      - ./src/services/result_storage_service.py:/app/src/services/result_storage_service.py
     restart: unless-stopped

@@ -4,6 +4,10 @@ import json
 import sys
 import types
 
+import pytest
+
+from src.parsers import SearchResponseError
+
 
 def test_cli_runs_single_task_with_prompt(tmp_path, load_json_fixture, monkeypatch):
     fake_scraper = types.ModuleType("src.scraper")
@@ -56,7 +60,10 @@ def test_cli_runs_single_task_with_prompt(tmp_path, load_json_fixture, monkeypat
     assert called == ["Sony A7M4"]
 
 
-def test_cli_runs_keyword_mode_without_prompt_files(tmp_path, load_json_fixture, monkeypatch):
+@pytest.mark.parametrize("search_fails", [False, True])
+def test_cli_runs_keyword_mode_without_prompt_files(
+    tmp_path, load_json_fixture, monkeypatch, capsys, search_fails
+):
     fake_scraper = types.ModuleType("src.scraper")
 
     async def placeholder_scrape(task_config, debug_limit):
@@ -85,13 +92,23 @@ def test_cli_runs_keyword_mode_without_prompt_files(tmp_path, load_json_fixture,
 
     async def fake_scrape_xianyu(task_config, debug_limit):
         captured.append(task_config)
+        if search_fails:
+            raise SearchResponseError("搜索响应缺少有效的 data.resultList 列表。")
         return 1
 
     monkeypatch.setattr(spider_v2, "scrape_xianyu", fake_scrape_xianyu)
     monkeypatch.setattr(sys, "argv", ["spider_v2.py", "--config", str(config_path), "--task-name", "Sony A7M4"])
 
-    asyncio.run(spider_v2.main())
+    exit_code = asyncio.run(spider_v2.main())
+    output = capsys.readouterr().out
 
     assert len(captured) == 1
     assert captured[0]["decision_mode"] == "keyword"
     assert captured[0]["ai_prompt_text"] == ""
+    if search_fails:
+        assert exit_code == 1
+        assert "因异常而终止" in output
+        assert "正常结束" not in output
+    else:
+        assert exit_code == 0
+        assert "正常结束" in output

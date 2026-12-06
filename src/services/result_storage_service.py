@@ -18,6 +18,26 @@ from src.services.result_blacklist_service import (
 )
 
 
+
+HARD_VETO_MARKER = "一票否决"
+
+
+def is_hard_veto_record(record: dict) -> bool:
+    """Return True when the analysis is a hard deal-breaker (一票否决).
+
+    Detection is intentionally narrow: the item is not recommended, and the
+    reason or risk_tags explicitly mention 一票否决. Ordinary "not recommended"
+    results stay visible. Stored history is never deleted.
+    """
+    analysis = record.get("ai_analysis", {}) or {}
+    if analysis.get("is_recommended") is True:
+        return False
+    if HARD_VETO_MARKER in str(analysis.get("reason") or ""):
+        return True
+    tags = analysis.get("risk_tags") or []
+    return any(HARD_VETO_MARKER in str(tag) for tag in tags)
+
+
 SORT_COLUMN_MAP = {
     "crawl_time": "crawl_time",
     "publish_time": "COALESCE(publish_time, '')",
@@ -142,8 +162,13 @@ def _load_filtered_records_from_conn(
     for row in rows:
         record = _parse_raw_record(str(row["raw_json"]), status=row["status"])
         decorated = _decorate_record_visibility(record, row["status"], blacklist_keywords)
-        if include_hidden or _is_record_visible(decorated):
-            records.append(decorated)
+        if not include_hidden and not _is_record_visible(decorated):
+            continue
+        # Hard-veto items stay in sqlite/jsonl, but are omitted from UI lists,
+        # insights, dashboard counts, and the on-screen CSV export.
+        if is_hard_veto_record(decorated):
+            continue
+        records.append(decorated)
     return records
 
 

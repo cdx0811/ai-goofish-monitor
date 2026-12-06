@@ -102,17 +102,10 @@ def _extract_first_json_value(
     fallback_error: json.JSONDecodeError,
 ):
     decoder = json.JSONDecoder()
-    last_error: json.JSONDecodeError | None = None
-
     for start_index, char in enumerate(content):
-        if char not in "{[":
-            continue
-        try:
-            parsed, _ = decoder.raw_decode(content[start_index:])
+        if char in "{[":
+            # A malformed root must not fall back to one of its nested values.
+            parsed, _ = decoder.raw_decode(content, start_index)
             return parsed
-        except json.JSONDecodeError as exc:
-            last_error = exc
 
-    if last_error is not None:
-        raise last_error
     raise fallback_error

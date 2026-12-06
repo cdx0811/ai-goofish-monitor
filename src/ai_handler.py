@@ -276,6 +276,37 @@ def validate_ai_response_format(parsed_response):
     return True
 
 
+def _repair_unclosed_seller_type(error: json.JSONDecodeError) -> dict | None:
+    """Recover the missing seller_type brace in the product analysis schema."""
+    if error.pos != len(error.doc):
+        return None
+
+    reply = error.doc
+    for match in re.finditer(r'}(?=\s*,\s*"shipping"\s*:)', reply):
+        boundary = match.end()
+        try:
+            repaired = json.loads(reply[:boundary] + "}" + reply[boundary:])
+        except json.JSONDecodeError:
+            continue
+
+        criteria = repaired.get("criteria_analysis") if isinstance(repaired, dict) else None
+        if not isinstance(criteria, dict):
+            continue
+        seller = criteria.get("seller_type")
+        if (
+            isinstance(seller, dict)
+            and isinstance(seller.get("analysis_details"), dict)
+            and isinstance(criteria.get("shipping"), dict)
+            and isinstance(criteria.get("seller_credit"), dict)
+            and "shipping" not in seller
+            and "seller_credit" not in seller
+            and "value_score" not in criteria
+            and "value_summary" not in criteria
+        ):
+            return repaired
+    return None
+
+
 @retry_on_failure(retries=3, delay=5)
 async def send_ntfy_notification(product_data, reason):
     """兼容旧调用名，内部统一走 NotificationService。"""
@@ -385,7 +416,7 @@ async def get_ai_analysis(product_data, image_paths=None, prompt_text=""):
                 model=MODEL_NAME,
                 messages=messages,
                 temperature=current_temperature,
-                max_output_tokens=4000,
+                max_output_tokens=8192,
                 enable_json_output=use_response_format,
             )
             if not use_temperature:
@@ -418,7 +449,13 @@ async def get_ai_analysis(product_data, image_paths=None, prompt_text=""):
                 safe_print("---------------------\n")
 
             try:
-                parsed_response = parse_ai_response_json(ai_response_content)
+                try:
+                    parsed_response = parse_ai_response_json(ai_response_content)
+                except json.JSONDecodeError as e:
+                    parsed_response = _repair_unclosed_seller_type(e)
+                    if parsed_response is None:
+                        raise
+                    safe_print("   [AI分析] 已补齐 seller_type 缺少的 JSON 结束括号。")
 
                 # 验证响应格式
                 if validate_ai_response_format(parsed_response):
@@ -434,7 +471,9 @@ async def get_ai_analysis(product_data, image_paths=None, prompt_text=""):
                 if attempt < max_retries - 1:
                     safe_print(f"   [AI分析] 准备第{attempt + 2}次重试...")
                     continue
-                raise e
+                raise ValueError(
+                    f"AI 响应不是有效的 JSON（第 {e.lineno} 行，第 {e.colno} 列）。"
+                ) from e
             except EmptyAIResponseError as e:
                 safe_print(f"   [AI分析] 第{attempt + 1}次尝试返回空响应: {e}")
                 if attempt < max_retries - 1:

@@ -30,6 +30,7 @@ from src.config import (
     STATE_FILE,
 )
 from src.parsers import (
+    SearchResponseError,
     _parse_search_results_json,
     _parse_user_items_data,
     calculate_reputation_from_ratings,
@@ -974,10 +975,9 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 log_time("所有筛选已完成，开始处理商品列表...")
 
                 current_response = (
-                    final_response
-                    if final_response and final_response.ok
-                    else initial_response
+                    final_response if final_response is not None else initial_response
                 )
+                response_source = "应用筛选后" if final_response is not None else "初始搜索"
                 for page_num in range(1, max_pages + 1):
                     if stop_scraping:
                         break
@@ -991,14 +991,22 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                         if not page_advance_result.advanced:
                             break
                         current_response = page_advance_result.response
+                        response_source = "翻页后"
 
-                    if not (current_response and current_response.ok):
-                        log_time(f"第 {page_num} 页响应无效，跳过。")
-                        continue
+                    source = f"第 {page_num} 页（{response_source}）"
+                    if current_response is None:
+                        raise SearchResponseError(f"{source}：未收到搜索响应。")
+                    source = f"{source} HTTP {current_response.status}"
+                    if not current_response.ok:
+                        raise SearchResponseError(f"{source}：搜索请求失败。")
 
-                    basic_items = await _parse_search_results_json(
-                        await current_response.json(), f"第 {page_num} 页"
-                    )
+                    try:
+                        search_payload = await current_response.json()
+                    except ValueError as e:
+                        raise SearchResponseError(
+                            f"{source}：搜索响应不是有效 JSON。"
+                        ) from e
+                    basic_items = await _parse_search_results_json(search_payload, source)
                     if not basic_items:
                         break
                     historical_snapshots.extend(
@@ -1213,6 +1221,8 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
             except asyncio.CancelledError:
                 log_time("收到取消信号，正在终止当前爬虫任务...")
                 raise
+            except SearchResponseError:
+                raise
             except Exception as e:
                 if type(e).__name__ == "TargetClosedError":
                     log_time("浏览器已关闭，忽略后续异常（可能是任务被停止）。")
@@ -1227,7 +1237,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 if analysis_dispatcher is not None:
                     log_time("等待后台分析任务完成...")
                     await analysis_dispatcher.join()
-                log_time("任务执行完毕，浏览器将在5秒后自动关闭...")
+                log_time("浏览器将在 5 秒后关闭...")
                 await asyncio.sleep(5)
                 if debug_limit:
                     input("按回车键关闭浏览器...")
@@ -1242,6 +1252,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
         1,
     )
     last_error = ""
+    search_error: Optional[SearchResponseError] = None
     last_state_path: Optional[str] = None
 
     # If this task is already in a paused state, skip immediately.
@@ -1335,6 +1346,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
             print(f"检测到风控或验证触发: {e}")
             # 风控验证通常不是简单轮换能解决的，避免无意义重试。
             break
+        except SearchResponseError as e:
+            search_error = e
+            last_error = str(e)
+            break
         except Exception as e:
             last_error = f"{type(e).__name__}: {e}"
             print(f"本次尝试失败: {last_error}")
@@ -1347,4 +1362,6 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     # 清理任务图片目录
     cleanup_task_images(task_config.get("task_name", "default"))
 
+    if search_error is not None:
+        raise search_error
     return processed_item_count

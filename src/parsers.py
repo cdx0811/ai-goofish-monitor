@@ -1,23 +1,36 @@
-import json
+import re
 from datetime import datetime
 
-from src.config import AI_DEBUG_MODE
 from src.utils import safe_get
+
+
+class SearchResponseError(ValueError):
+    """The search API did not return a usable page of results."""
 
 
 async def _parse_search_results_json(json_data: dict, source: str) -> list:
     """解析搜索API的JSON数据，返回基础商品信息列表。"""
+    if not isinstance(json_data, dict):
+        raise SearchResponseError(f"{source}：搜索响应的 JSON 顶层不是对象。")
+
+    status_entries = json_data.get("ret")
+    if isinstance(status_entries, list):
+        for entry in status_entries:
+            if isinstance(entry, str):
+                code = entry.split("::", 1)[0]
+                if re.fullmatch(r"(?:FAIL|ERROR)_[A-Z0-9_]{1,64}", code):
+                    raise SearchResponseError(f"{source}：闲鱼搜索接口返回 {code}。")
+
+    data = json_data.get("data")
+    items = data.get("resultList") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise SearchResponseError(f"{source}：搜索响应缺少有效的 data.resultList 列表。")
+    if not items:
+        print(f"LOG: ({source}) 搜索接口返回空商品列表。")
+        return []
+
     page_data = []
     try:
-        items = await safe_get(json_data, "data", "resultList", default=[])
-        if not items:
-            print(f"LOG: ({source}) API响应中未找到商品列表 (resultList)。")
-            if AI_DEBUG_MODE:
-                print(f"--- [SEARCH DEBUG] RAW JSON RESPONSE from {source} ---")
-                print(json.dumps(json_data, ensure_ascii=False, indent=2))
-                print("----------------------------------------------------")
-            return []
-
         for item in items:
             main_data = await safe_get(item, "data", "item", "main", "exContent", default={})
             click_params = await safe_get(item, "data", "item", "main", "clickParam", "args", default={})
@@ -62,8 +75,9 @@ async def _parse_search_results_json(json_data: dict, source: str) -> list:
         print(f"LOG: ({source}) 成功解析到 {len(page_data)} 条商品基础信息。")
         return page_data
     except Exception as e:
-        print(f"LOG: ({source}) JSON数据处理异常: {str(e)}")
-        return []
+        raise SearchResponseError(
+            f"{source}：商品列表解析失败（{type(e).__name__}）。"
+        ) from e
 
 
 async def calculate_reputation_from_ratings(ratings_json: list) -> dict:

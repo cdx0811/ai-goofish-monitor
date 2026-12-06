@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -70,6 +71,51 @@ def test_get_ai_analysis_returns_parsed_json(monkeypatch, tmp_path):
 
     assert result["is_recommended"] is True
     assert call_count["value"] == 1
+
+
+@pytest.mark.parametrize("missing_braces", [1, 2])
+def test_get_ai_analysis_repairs_only_the_unclosed_seller_type(
+    monkeypatch, tmp_path, missing_braces
+):
+    monkeypatch.chdir(tmp_path)
+    expected = {
+        "prompt_version": "EagleEye-V6.4",
+        "is_recommended": False,
+        "reason": "显示器规格未确认",
+        "risk_tags": ["尺寸未知"],
+        "criteria_analysis": {
+            "seller_type": {
+                "status": "NEEDS_MANUAL_CHECK",
+                "analysis_details": {"behavioral_summary": {"comment": "样本不足"}},
+            },
+            "shipping": {"status": "PASS", "evidence": '商品标签：["包邮"]。'},
+            "seller_credit": {"status": "FAIL"},
+        },
+        "value_score": 55,
+        "value_summary": "价格较低",
+    }
+    valid_reply = json.dumps(expected, ensure_ascii=False)
+    malformed_reply = valid_reply.replace('}, "shipping":', ', "shipping":', 1)
+    if missing_braces == 2:
+        malformed_reply = malformed_reply[:-1]
+
+    attempts = []
+
+    async def fake_create(**_kwargs):
+        attempts.append(malformed_reply)
+        return SimpleNamespace(output_text=malformed_reply)
+
+    monkeypatch.setattr(ai_handler, "client", _build_fake_client(fake_create))
+    monkeypatch.setattr(ai_handler, "MODEL_NAME", "fake-model")
+    product = {"商品信息": {"商品ID": "1"}}
+
+    if missing_braces == 1:
+        assert asyncio.run(ai_handler.get_ai_analysis(product, prompt_text="输出 JSON")) == expected
+        assert len(attempts) == 1
+    else:
+        with pytest.raises(ValueError, match="AI 响应不是有效的 JSON"):
+            asyncio.run(ai_handler.get_ai_analysis(product, prompt_text="输出 JSON"))
+        assert len(attempts) == 4
 
 
 def test_get_ai_analysis_retries_without_structured_output_when_model_rejects_it(
