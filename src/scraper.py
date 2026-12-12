@@ -53,6 +53,7 @@ from src.services.item_analysis_dispatcher import (
     ItemAnalysisDispatcher,
     ItemAnalysisJob,
 )
+from src.services.item_screening import ScreeningPolicy, ScreeningRun, extract_item_description
 from src.services.price_history_service import (
     build_market_reference,
     load_price_snapshots,
@@ -62,7 +63,7 @@ from src.services.result_storage_service import load_processed_link_keys
 from src.services.seller_profile_cache import SellerProfileCache
 from src.services.search_pagination import (
     advance_search_page,
-    is_search_results_response,
+    search_response_for_keyword,
 )
 
 
@@ -406,13 +407,15 @@ def _build_extra_headers(raw_headers: Optional[dict]) -> dict:
     return headers
 
 
-async def scrape_user_profile(context, user_id: str) -> dict:
+async def scrape_user_profile(context, user_id: str, screening: ScreeningRun | None = None) -> dict:
     """
     【新版】访问指定用户的个人主页，按顺序采集其摘要信息、完整的商品列表和完整的评价列表。
     """
     print(f"   -> 开始采集用户ID: {user_id} 的完整信息...")
     profile_data = {}
     page = await context.new_page()
+    if screening:
+        screening.seller_homepages += 1
 
     # 为各项异步任务准备Future和数据容器
     head_api_future = asyncio.get_event_loop().create_future()
@@ -468,8 +471,12 @@ async def scrape_user_profile(context, user_id: str) -> dict:
         profile_data = await parse_user_head_data(head_data)
 
         # --- 任务2: 滚动加载所有商品 (默认页面) ---
-        print("      [采集阶段] 开始采集该用户的商品列表...")
         await random_sleep(2, 4)  # 等待第一页商品API完成
+        if screening:
+            if screening.policy.check_seller(profile_data):
+                return profile_data
+            screening.seller_histories += 1
+        print("      [采集阶段] 开始采集该用户的商品列表...")
         while not stop_item_scrolling.is_set():
             await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
             try:
@@ -532,6 +539,10 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     if new_publish_option == "__none__":
         new_publish_option = ""
     region_filter = (task_config.get("region") or "").strip()
+    screening_policy = ScreeningPolicy.for_task(task_config)
+    screening = ScreeningRun(screening_policy) if screening_policy is not None else None
+    if screening:
+        print("[分阶段筛选] 已加载当前任务的筛选规则。")
 
     processed_links = set()
     history_run_id = datetime.now().strftime("%Y%m%d%H%M%S")
@@ -659,12 +670,13 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 skip_ai_analysis=SKIP_AI_ANALYSIS,
                 seller_loader=lambda user_id: seller_profile_cache.get_or_load(
                     str(user_id),
-                    lambda seller_key: scrape_user_profile(context, seller_key),
+                    lambda seller_key: scrape_user_profile(context, seller_key, screening),
                 ),
                 image_downloader=download_all_images,
                 ai_analyzer=get_ai_analysis,
                 notifier=send_ntfy_notification,
                 saver=save_to_jsonl,
+                screening=screening,
             )
 
             # 增强反检测脚本（模拟真实移动设备）
@@ -716,7 +728,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
 
                 # 先监听搜索接口响应，再执行导航，避免错过首次请求
                 async with page.expect_response(
-                    is_search_results_response, timeout=30000
+                    search_response_for_keyword(keyword, "初始搜索"), timeout=30000
                 ) as initial_response_info:
                     await page.goto(
                         search_url, wait_until="domcontentloaded", timeout=60000
@@ -805,7 +817,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                         await page.click("text=新发布")
                         await random_sleep(1, 2)  # 原来是 (1.5, 2.5)
                         async with page.expect_response(
-                            is_search_results_response, timeout=20000
+                            search_response_for_keyword(keyword, "新发布筛选"), timeout=20000
                         ) as response_info:
                             await page.click(f"text={new_publish_option}")
                             # --- 修改: 增加排序后的等待时间 ---
@@ -818,11 +830,12 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                     except Exception as e:
                         print(f"LOG: 应用新发布筛选失败: {e}")
 
+                checkbox_filters = page.locator("[class*='search-filter-checkbox-wrap']")
                 if personal_only:
                     async with page.expect_response(
-                        is_search_results_response, timeout=20000
+                        search_response_for_keyword(keyword, "个人闲置筛选"), timeout=20000
                     ) as response_info:
-                        await page.click("text=个人闲置")
+                        await checkbox_filters.get_by_text("个人闲置", exact=True).click()
                         # --- 修改: 将固定等待改为随机等待，并加长 ---
                         await random_sleep(2, 4)  # 原来是 asyncio.sleep(5)
                     final_response = await response_info.value
@@ -830,9 +843,9 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                 if free_shipping:
                     try:
                         async with page.expect_response(
-                            is_search_results_response, timeout=20000
+                            search_response_for_keyword(keyword, "包邮筛选"), timeout=20000
                         ) as response_info:
-                            await page.click("text=包邮")
+                            await checkbox_filters.get_by_text("包邮", exact=True).click()
                             await random_sleep(2, 4)
                         final_response = await response_info.value
                     except PlaywrightTimeoutError:
@@ -923,7 +936,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                             if await search_btn.count():
                                 try:
                                     async with page.expect_response(
-                                        is_search_results_response,
+                                        search_response_for_keyword(keyword, "地区筛选"),
                                         timeout=20000,
                                     ) as response_info:
                                         await search_btn.click()
@@ -963,7 +976,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                             await random_sleep(1, 2.5)  # 原来是 asyncio.sleep(5)
 
                         async with page.expect_response(
-                            is_search_results_response, timeout=20000
+                            search_response_for_keyword(keyword, "价格筛选"), timeout=20000
                         ) as response_info:
                             await page.keyboard.press("Tab")
                             # --- 修改: 增加确认价格后的等待时间 ---
@@ -987,6 +1000,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                         page_advance_result = await advance_search_page(
                             page=page,
                             page_num=page_num,
+                            keyword=keyword,
                         )
                         if not page_advance_result.advanced:
                             break
@@ -1036,6 +1050,13 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                             )
                             continue
 
+                        if screening:
+                            screening.candidates += 1
+                            rejection = screening.policy.check_listing(item_data, min_price, max_price)
+                            if rejection:
+                                screening.skip(item_data, rejection, analyze_images=analyze_images)
+                                processed_links.add(unique_key)
+                                continue
                         log_time(
                             f"[页内进度 {i}/{total_items_on_page}] 发现新商品，获取详情: {item_data['商品标题'][:30]}..."
                         )
@@ -1043,6 +1064,8 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                         await random_sleep(2, 4)  # 原来是 (2, 4)
 
                         detail_page = await context.new_page()
+                        if screening:
+                            screening.detail_visits += 1
                         try:
                             async with detail_page.expect_response(
                                 lambda r: DETAIL_API_URL_PATTERN in r.url, timeout=25000
@@ -1082,6 +1105,11 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                                 item_do = await safe_get(
                                     detail_json, "data", "itemDO", default={}
                                 )
+                                if screening:
+                                    description = extract_item_description(item_do)
+                                    if description:
+                                        item_data["商品描述"] = description
+                                        screening.detail_descriptions += 1
                                 seller_do = await safe_get(
                                     detail_json, "data", "sellerDO", default={}
                                 )
@@ -1362,6 +1390,8 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
     # 清理任务图片目录
     cleanup_task_images(task_config.get("task_name", "default"))
 
+    if screening:
+        screening.report()
     if search_error is not None:
         raise search_error
     return processed_item_count

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
 from src.keyword_rule_engine import build_search_text, evaluate_keyword_rules
+from src.services.item_screening import ScreeningRun
 
 
 SellerLoader = Callable[[str], Awaitable[dict]]
@@ -45,6 +46,7 @@ class ItemAnalysisDispatcher:
         ai_analyzer: AIAnalyzer,
         notifier: Notifier,
         saver: Saver,
+        screening: ScreeningRun | None = None,
     ) -> None:
         self._semaphore = asyncio.Semaphore(max(1, concurrency))
         self._skip_ai_analysis = skip_ai_analysis
@@ -53,6 +55,7 @@ class ItemAnalysisDispatcher:
         self._ai_analyzer = ai_analyzer
         self._notifier = notifier
         self._saver = saver
+        self._screening = screening
         self._tasks: set[asyncio.Task] = set()
         self.completed_count = 0
 
@@ -72,7 +75,25 @@ class ItemAnalysisDispatcher:
     async def _process_job(self, job: ItemAnalysisJob) -> None:
         record = copy.deepcopy(job.final_record)
         item_data = record.get("商品信息", {}) or {}
-        record["卖家信息"] = await self._load_seller_info(job)
+        screening = self._screening
+        if screening:
+            rejection = screening.policy.check_detail(item_data)
+            if rejection:
+                if job.seller_id:
+                    screening.seller_ids_bypassed.add(job.seller_id)
+                screening.skip(item_data, rejection, analyze_images=job.analyze_images)
+                return
+            if job.seller_id:
+                screening.seller_candidates += 1
+                screening.seller_ids_requested.add(job.seller_id)
+
+        seller = await self._load_seller_info(job)
+        if screening:
+            rejection = screening.policy.check_seller(seller)
+            if rejection:
+                screening.skip(item_data, rejection, analyze_images=job.analyze_images)
+                return
+        record["卖家信息"] = seller
         record["ai_analysis"] = await self._build_analysis_result(job, record)
         if await self._saver(record, job.keyword):
             self.completed_count += 1
@@ -123,9 +144,9 @@ class ItemAnalysisDispatcher:
     async def _run_ai_analysis(self, job: ItemAnalysisJob, record: dict) -> dict:
         image_paths: list[str] = []
         try:
-            image_paths = await self._download_images(job, record)
             if not job.prompt_text:
                 return self._build_ai_error_result("任务未配置AI prompt，跳过分析。")
+            image_paths = await self._download_images(job, record)
             ai_result = await self._ai_analyzer(record, image_paths, job.prompt_text)
             if not ai_result:
                 return self._build_ai_error_result(
@@ -150,11 +171,17 @@ class ItemAnalysisDispatcher:
         image_urls = item_data.get("商品图片列表", [])
         if not image_urls:
             return []
-        return await self._image_downloader(
+        if self._screening:
+            self._screening.image_candidates += 1
+            self._screening.image_urls += len(image_urls)
+        paths = await self._image_downloader(
             item_data["商品ID"],
             image_urls,
             job.task_name,
         )
+        if self._screening:
+            self._screening.downloaded_images += len(paths)
+        return paths
 
     def _cleanup_images(self, image_paths: list[str]) -> None:
         for img_path in image_paths:

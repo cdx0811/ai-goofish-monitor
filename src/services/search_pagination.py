@@ -1,6 +1,8 @@
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
+from urllib.parse import parse_qsl
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -37,10 +39,52 @@ def is_search_results_response(
     return api_url_fragment in response_url and request_method == "POST"
 
 
+def _search_request_keyword(response: Any) -> str | None:
+    body = getattr(response.request, "post_data", None)
+    if not body:
+        return None
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        payload = dict(parse_qsl(body, keep_blank_values=True))
+    if not isinstance(payload, dict):
+        return None
+
+    data = payload.get("data", payload)
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return None
+    keyword = data.get("keyword") if isinstance(data, dict) else None
+    return " ".join(keyword.split()) if isinstance(keyword, str) else None
+
+
+def search_response_for_keyword(
+    keyword: str,
+    stage: str,
+    logger: Callable[[str], None] = log_time,
+) -> Callable[[Any], bool]:
+    expected = " ".join(keyword.split())
+
+    def matches(response: Any) -> bool:
+        if not is_search_results_response(response):
+            return False
+        requested = _search_request_keyword(response)
+        if requested != expected:
+            logger(f"{stage}：忽略关键词不匹配的搜索响应（任务 {expected!r}，实际 {requested!r}）。")
+            return False
+        logger(f"{stage}：已核对搜索请求关键词 {requested!r}。")
+        return True
+
+    return matches
+
+
 async def advance_search_page(
     *,
     page: Any,
     page_num: int,
+    keyword: str,
     logger: Callable[[str], None] = log_time,
     wait_after_click: Callable[[float, float], Awaitable[None]] = random_sleep,
     retry_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -51,11 +95,12 @@ async def advance_search_page(
         logger("已到达最后一页，未找到可用的'下一页'按钮，停止翻页。")
         return PageAdvanceResult(advanced=False, stop_reason="no_next_button")
 
+    matches = search_response_for_keyword(keyword, f"翻到第 {page_num} 页", logger)
     for retry_index in range(max_retries):
         try:
             await next_button.scroll_into_view_if_needed()
             async with page.expect_response(
-                is_search_results_response,
+                matches,
                 timeout=PAGE_REQUEST_TIMEOUT_MS,
             ) as response_info:
                 try:

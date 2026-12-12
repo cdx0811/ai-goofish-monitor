@@ -1,21 +1,28 @@
 import asyncio
+import json
+from urllib.parse import urlencode
 
+import pytest
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from src.services.search_pagination import advance_search_page
 from src.services.search_pagination import is_search_results_response
+from src.services.search_pagination import search_response_for_keyword
+
+SEARCH_URL = "https://h5api.m.goofish.com/h5/mtop.taobao.idlemtopsearch.pc.search/1.0/"
 
 
 class FakeRequest:
-    def __init__(self, method: str = "POST"):
+    def __init__(self, method: str = "POST", post_data: str | None = None):
         self.method = method
+        self.post_data = post_data
 
 
 class FakeResponse:
-    def __init__(self, url: str, ok: bool = True, method: str = "POST"):
+    def __init__(self, url: str, ok: bool = True, method: str = "POST", post_data: str | None = None):
         self.url = url
         self.ok = ok
-        self.request = FakeRequest(method)
+        self.request = FakeRequest(method, post_data)
 
 
 class FakeLocator:
@@ -76,11 +83,17 @@ class FakePage:
     def locator(self, _selector: str) -> FakeLocator:
         return self.locator_stub
 
-    def expect_response(self, _predicate, timeout: int):
+    def expect_response(self, predicate, timeout: int):
         assert timeout == 20000
         if not self._outcomes:
             raise AssertionError("missing fake response outcome")
-        return FakeResponseContext(self._outcomes.pop(0))
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, list):
+            outcome = next(
+                (response for response in outcome if predicate(response)),
+                PlaywrightTimeoutError("no matching response"),
+            )
+        return FakeResponseContext(outcome)
 
 
 async def _noop_random_sleep(_min_seconds: float, _max_seconds: float) -> None:
@@ -99,6 +112,7 @@ def test_advance_search_page_stops_when_no_next_button() -> None:
         advance_search_page(
             page=page,
             page_num=2,
+            keyword="笔记本 NB 机械臂",
             logger=logs.append,
             wait_after_click=_noop_random_sleep,
             retry_sleep=_noop_sleep,
@@ -126,6 +140,7 @@ def test_advance_search_page_stops_after_timeout_retries() -> None:
         advance_search_page(
             page=page,
             page_num=2,
+            keyword="笔记本 NB 机械臂",
             logger=logs.append,
             wait_after_click=_noop_random_sleep,
             retry_sleep=_noop_sleep,
@@ -153,6 +168,7 @@ def test_advance_search_page_returns_new_response_on_success() -> None:
         advance_search_page(
             page=page,
             page_num=2,
+            keyword="笔记本 NB 机械臂",
             logger=lambda _message: None,
             wait_after_click=_noop_random_sleep,
             retry_sleep=_noop_sleep,
@@ -179,6 +195,7 @@ def test_advance_search_page_stops_when_click_times_out() -> None:
         advance_search_page(
             page=page,
             page_num=2,
+            keyword="笔记本 NB 机械臂",
             logger=logs.append,
             wait_after_click=_noop_random_sleep,
             retry_sleep=_noop_sleep,
@@ -217,3 +234,45 @@ def test_is_search_results_response_rejects_non_post_request() -> None:
     )
 
     assert is_search_results_response(response) is False
+
+
+@pytest.mark.parametrize(
+    "post_data",
+    [
+        urlencode({"data": json.dumps({"keyword": "笔记本 NB 机械臂", "fromFilter": True})}),
+        json.dumps({"data": {"keyword": "笔记本 NB 机械臂", "fromFilter": True}}),
+    ],
+)
+def test_search_filter_matches_keyword_from_request_body(post_data) -> None:
+    matches = search_response_for_keyword("笔记本 NB 机械臂", "个人闲置筛选", lambda _: None)
+    assert matches(FakeResponse(SEARCH_URL, post_data=post_data))
+
+
+@pytest.mark.parametrize("post_data", [None, "data=invalid", 'data={"keyword":"个人闲置二手手机"}'])
+def test_search_filter_rejects_missing_or_mismatched_keyword(post_data) -> None:
+    logs = []
+    matches = search_response_for_keyword("笔记本 NB 机械臂", "个人闲置筛选", logs.append)
+    response = FakeResponse(SEARCH_URL + "?q=笔记本%20NB%20机械臂", post_data=post_data)
+    assert not matches(response)
+    assert "忽略关键词不匹配" in logs[0]
+
+
+def test_advance_search_page_ignores_unrelated_search_response() -> None:
+    unrelated = FakeResponse(SEARCH_URL, post_data=json.dumps({"keyword": "个人闲置二手手机"}))
+    related = FakeResponse(SEARCH_URL, post_data=json.dumps({"keyword": "笔记本 NB 机械臂"}))
+    page = FakePage(next_button_count=1, outcomes=[[unrelated, related]])
+    logs = []
+
+    result = asyncio.run(
+        advance_search_page(
+            page=page,
+            page_num=2,
+            keyword="笔记本 NB 机械臂",
+            logger=logs.append,
+            wait_after_click=_noop_random_sleep,
+        )
+    )
+
+    assert result.response is related
+    assert "个人闲置二手手机" in logs[0]
+    assert "已核对搜索请求关键词" in logs[1]

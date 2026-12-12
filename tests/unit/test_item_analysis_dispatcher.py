@@ -4,6 +4,7 @@ from src.services.item_analysis_dispatcher import (
     ItemAnalysisDispatcher,
     ItemAnalysisJob,
 )
+from src.services.item_screening import ScreeningPolicy, ScreeningRun
 
 
 def test_item_analysis_dispatcher_uses_bounded_concurrency():
@@ -129,3 +130,66 @@ def test_item_analysis_dispatcher_supports_keyword_mode_without_ai():
     asyncio.run(run())
     assert saved_records[0]["ai_analysis"]["analysis_source"] == "keyword"
     assert saved_records[0]["ai_analysis"]["is_recommended"] is True
+
+
+def test_screening_calls_expensive_steps_only_for_remaining_candidates():
+    calls = []
+    screening = ScreeningRun(ScreeningPolicy(
+        incomplete_phrases=["只有托盘没有机械臂"],
+        rejected_seller_credit=["卖家信用较差"],
+    ))
+
+    async def seller_loader(seller_id):
+        calls.append(("seller", seller_id))
+        return {"卖家信用等级": "卖家信用较差" if seller_id == "2" else "暂无"}
+
+    async def image_downloader(item_id, urls, task):
+        calls.append(("images", item_id))
+        return ["image"]
+
+    async def analyze(record, images, prompt):
+        calls.append(("ai", record["商品信息"]["商品ID"]))
+        return {"is_recommended": False}
+
+    async def notify(item, reason):
+        calls.append(("notify", item["商品ID"]))
+
+    async def save(record, keyword):
+        calls.append(("save", record["商品信息"]["商品ID"]))
+        return True
+
+    async def run():
+        dispatcher = ItemAnalysisDispatcher(
+            concurrency=1,
+            skip_ai_analysis=False,
+            seller_loader=seller_loader,
+            image_downloader=image_downloader,
+            ai_analyzer=analyze,
+            notifier=notify,
+            saver=save,
+            screening=screening,
+        )
+        for item_id, description in [
+            ("1", "只有托盘没有机械臂"), ("2", "台式支架"), ("3", "未说明是否有托盘"),
+        ]:
+            dispatcher.submit(ItemAnalysisJob(
+                keyword="机械臂",
+                task_name="测试",
+                decision_mode="ai",
+                analyze_images=True,
+                prompt_text="prompt",
+                keyword_rules=(),
+                final_record={"商品信息": {
+                    "商品ID": item_id, "商品描述": description, "商品图片列表": ["url"],
+                }},
+                seller_id=item_id,
+                zhima_credit_text=None,
+                registration_duration_text="",
+            ))
+        await dispatcher.join()
+
+    asyncio.run(run())
+    assert calls == [("seller", "2"), ("seller", "3"), ("images", "3"), ("ai", "3"), ("save", "3")]
+    assert screening.rejected == {"listing": 0, "detail": 1, "seller": 1}
+    assert screening.skipped_image_urls_known == 2
+    assert screening.downloaded_images == 1

@@ -23,6 +23,12 @@ services:
       - ./src/config.py:/app/src/config.py
       - ./src/infrastructure/external/ai_client.py:/app/src/infrastructure/external/ai_client.py
       - ./src/ai_handler.py:/app/src/ai_handler.py
+      - ./spider_v2.py:/app/spider_v2.py
+      - ./src/scraper.py:/app/src/scraper.py
+      - ./src/parsers.py:/app/src/parsers.py
       - ./src/services/ai_response_parser.py:/app/src/services/ai_response_parser.py
+      - ./src/services/item_analysis_dispatcher.py:/app/src/services/item_analysis_dispatcher.py
+      - ./src/services/item_screening.py:/app/src/services/item_screening.py
       - ./src/services/result_storage_service.py:/app/src/services/result_storage_service.py
+      - ./src/services/search_pagination.py:/app/src/services/search_pagination.py
     restart: unless-stopped
